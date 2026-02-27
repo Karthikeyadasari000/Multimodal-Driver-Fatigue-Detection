@@ -3,21 +3,48 @@ import mediapipe as mp
 import numpy as np
 from scipy.spatial import distance
 import pyttsx3
+import threading
+import time
 
 # -------------------------------
-# Voice engine setup
+# Voice Setup (Continuous Loop)
 # -------------------------------
 engine = pyttsx3.init()
 engine.setProperty("rate", 165)
 
-def speak(text):
-    engine.say(text)
-    engine.runAndWait()
+current_status = "ALERT"
+voice_running = True
 
-last_spoken_status = ""
+def voice_loop():
+    while voice_running:
+        if current_status == "ALERT":
+            time.sleep(6)
+
+        elif current_status == "SLIGHT FATIGUE":
+            engine.say("Slight fatigue detected. Please stay focused.")
+            engine.runAndWait()
+            time.sleep(5)
+
+        elif current_status == "FATIGUE":
+            engine.say("Fatigue detected. Please take a short break.")
+            engine.runAndWait()
+            time.sleep(4)
+
+        elif current_status == "MICROSLEEP":
+            engine.say("Microsleep detected. Stop driving immediately.")
+            engine.runAndWait()
+            time.sleep(2)
+
+        elif current_status == "DANGER":
+            engine.say("Danger. Stop the vehicle now.")
+            engine.runAndWait()
+            time.sleep(1)
+
+voice_thread = threading.Thread(target=voice_loop, daemon=True)
+voice_thread.start()
 
 # -------------------------------
-# MediaPipe FaceMesh setup
+# MediaPipe Setup
 # -------------------------------
 mp_face_mesh = mp.solutions.face_mesh
 face_mesh = mp_face_mesh.FaceMesh(refine_landmarks=True)
@@ -26,9 +53,6 @@ LEFT_EYE = [33, 160, 158, 133, 153, 144]
 RIGHT_EYE = [362, 385, 387, 263, 373, 380]
 MOUTH = [61, 291, 81, 178]
 
-# -------------------------------
-# Utility functions
-# -------------------------------
 def eye_aspect_ratio(eye):
     A = distance.euclidean(eye[1], eye[5])
     B = distance.euclidean(eye[2], eye[4])
@@ -41,27 +65,20 @@ def mouth_aspect_ratio(mouth):
     return A / B
 
 # -------------------------------
-# Tracking variables
+# Variables
 # -------------------------------
 fatigue_frames = 0
 risk_score = 0
-
 ear_history = []
 mar_history = []
 HISTORY_SIZE = 15
 
-# -------------------------------
-# Personal calibration
-# -------------------------------
 calibration_frames = 0
-BASELINE_FRAMES = 150  # ~5 seconds
+BASELINE_FRAMES = 150
 baseline_ear = 0
 baseline_mar = 0
 calibrated = False
 
-# -------------------------------
-# Camera
-# -------------------------------
 cap = cv2.VideoCapture(0)
 
 while cap.isOpened():
@@ -92,9 +109,6 @@ while cap.isOpened():
         avg_ear = sum(ear_history) / len(ear_history)
         avg_mar = sum(mar_history) / len(mar_history)
 
-        # -------------------------------
-        # CALIBRATION PHASE
-        # -------------------------------
         if not calibrated:
             calibration_frames += 1
             baseline_ear += avg_ear
@@ -114,14 +128,11 @@ while cap.isOpened():
                 break
             continue
 
-        # -------------------------------
-        # RELATIVE FATIGUE DECISION
-        # -------------------------------
         ear_drop = (baseline_ear - avg_ear) / baseline_ear
         mar_rise = (avg_mar - baseline_mar) / baseline_mar
 
         if ear_drop < 0.15 and mar_rise < 0.20:
-            status = "ALERT"
+            current_status = "ALERT"
             action = "Safe to Drive"
             precaution = "Maintain speed and stay focused"
             insight = "Normal eye behavior"
@@ -132,7 +143,7 @@ while cap.isOpened():
         elif ear_drop > 0.40 or mar_rise > 0.60:
             fatigue_frames += 1
             risk_score += 3
-            status = "MICROSLEEP"
+            current_status = "MICROSLEEP"
             action = "STOP VEHICLE"
             precaution = "Immediate rest required"
             insight = "Severe eye closure detected"
@@ -141,7 +152,7 @@ while cap.isOpened():
         elif ear_drop > 0.25:
             fatigue_frames += 1
             risk_score += 2
-            status = "FATIGUE"
+            current_status = "FATIGUE"
             action = "Take Short Break"
             precaution = "Stop for 5–10 minutes"
             insight = "Eye closure increased"
@@ -150,39 +161,23 @@ while cap.isOpened():
         else:
             fatigue_frames += 1
             risk_score += 1
-            status = "SLIGHT FATIGUE"
+            current_status = "SLIGHT FATIGUE"
             action = "Reduce Speed"
             precaution = "Increase following distance"
             insight = "Mild fatigue pattern"
             color = (0, 255, 255)
 
-        # Escalation
         if fatigue_frames > 150:
-            status = "DANGER"
+            current_status = "DANGER"
             action = "STOP DRIVING"
             precaution = "Do not continue driving"
             insight = "Prolonged unsafe fatigue"
             color = (0, 0, 255)
 
-        # -------------------------------
-        # VOICE ALERT (ON CHANGE)
-        # -------------------------------
-        if status != last_spoken_status:
-            if status == "FATIGUE":
-                speak("Fatigue detected. Please take a short break.")
-            elif status == "MICROSLEEP":
-                speak("Microsleep detected. Stop driving immediately.")
-            elif status == "DANGER":
-                speak("Danger. Stop the vehicle now.")
-            last_spoken_status = status
-
-        # -------------------------------
-        # DISPLAY
-        # -------------------------------
         fatigue_time = fatigue_frames // 30
         fatigue_bar = min(risk_score * 2, 200)
 
-        cv2.putText(frame, "Status: " + status, (30, 40),
+        cv2.putText(frame, "Status: " + current_status, (30, 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.9, color, 2)
 
         cv2.putText(frame, "Action: " + action, (30, 75),
@@ -203,19 +198,13 @@ while cap.isOpened():
 
         cv2.rectangle(frame, (30, 230), (30 + fatigue_bar, 250), color, -1)
         cv2.rectangle(frame, (30, 230), (230, 250), (255, 255, 255), 2)
-        cv2.putText(frame, "Fatigue Level", (30, 225),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-
-        cv2.putText(frame, f"EAR drop: {ear_drop:.2f}", (350, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255,255,255), 1)
-        cv2.putText(frame, f"MAR rise: {mar_rise:.2f}", (350, 65),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255,255,255), 1)
 
     cv2.imshow("Driver Safety & Fatigue Monitoring System", frame)
 
     if cv2.waitKey(1) & 0xFF == ord('q'):
         break
 
+voice_running = False
 cap.release()
 cv2.destroyAllWindows()
 
